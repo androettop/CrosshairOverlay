@@ -5,6 +5,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -23,6 +24,11 @@ public partial class ConfigWindow : Window
     private readonly OverlaySettingsStore _settingsStore;
     private readonly IReadOnlyList<PixelRect> _monitorBounds;
     private readonly IScreenCaptureAccess? _screenCaptureAccess;
+    private readonly AimInputMonitor? _aimInput;
+    private bool _aimTestDetected;
+    private bool _aimSetupExpanded;
+    private bool _aimCopyFeedbackActive;
+    private AimButton _aimTestButton = Platform.AimButton.Right;
     private readonly List<CheckBox> _monitorCheckBoxes = [];
     private readonly List<SearchSection> _searchSections = [];
     private readonly List<(TextBlock Label, OverlayPreset Preset)> _presetLabels = [];
@@ -32,14 +38,15 @@ public partial class ConfigWindow : Window
     private bool _isInitialized;
 
     public ConfigWindow()
-        : this(new OverlaySettingsStore(new SettingsService()), [new PixelRect(0, 0, 1920, 1080)], null)
+        : this(new OverlaySettingsStore(new SettingsService()), [new PixelRect(0, 0, 1920, 1080)], null, null)
     {
     }
 
     public ConfigWindow(OverlaySettingsStore settingsStore, IReadOnlyList<PixelRect> monitorBounds,
-        IScreenCaptureAccess? screenCaptureAccess)
+        IScreenCaptureAccess? screenCaptureAccess, AimInputMonitor? aimInput)
     {
         _settingsStore = settingsStore;
+        _aimInput = aimInput;
         _monitorBounds = monitorBounds;
         _screenCaptureAccess = screenCaptureAccess?.RequiresPermission == true ? screenCaptureAccess : null;
         _isUpdatingUi = true;
@@ -54,6 +61,13 @@ public partial class ConfigWindow : Window
         if (_screenCaptureAccess is not null)
         {
             _screenCaptureAccess.StateChanged += OnScreenCaptureStateChanged;
+        }
+
+        AimInputAccessCard.IsVisible = _aimInput?.ShowsAccessCard == true;
+        if (_aimInput is not null)
+        {
+            _aimInput.ButtonsChanged += OnAimInputChanged;
+            _aimInput.AccessChanged += OnAimInputChanged;
         }
 
         _settingsStore.SettingsChanged += OnStoreSettingsChanged;
@@ -77,6 +91,161 @@ public partial class ConfigWindow : Window
         {
             _screenCaptureAccess.StateChanged -= OnScreenCaptureStateChanged;
         }
+
+        if (_aimInput is not null)
+        {
+            _aimInput.ButtonsChanged -= OnAimInputChanged;
+            _aimInput.AccessChanged -= OnAimInputChanged;
+        }
+    }
+
+    private void OnAimInputChanged(object? sender, EventArgs e)
+    {
+        Avalonia.Threading.Dispatcher.UIThread.Post(UpdateAimCards);
+    }
+
+    private void UpdateAimCards()
+    {
+        UpdateAimTestPanel();
+        UpdateAimInputAccessCard();
+    }
+
+    private AimButton SelectedAimButton => AimButton.SelectedIndex switch
+    {
+        1 => Platform.AimButton.Middle,
+        2 => Platform.AimButton.Back,
+        3 => Platform.AimButton.Forward,
+        _ => Platform.AimButton.Right,
+    };
+
+    /// <summary>
+    /// The live test is what makes the feature trustworthy on every system: whatever the platform
+    /// or the permissions, the user presses the button and sees whether it is detected.
+    /// </summary>
+    private void UpdateAimTestPanel()
+    {
+        var button = SelectedAimButton;
+        if (button != _aimTestButton)
+        {
+            _aimTestButton = button;
+            _aimTestDetected = false;
+        }
+
+        AimTestTitle.Text = string.Format(L("AimTestTitle"), L($"AimButtonInline_{button}"));
+
+        if (_aimInput is null)
+        {
+            AimTestStatus.Text = L("AimTestUnavailable");
+            AimTestDot.Background = new SolidColorBrush(Color.Parse("#6B7280"));
+            return;
+        }
+
+        var isDown = (_aimInput.Buttons & button.ToMask()) != 0;
+        _aimTestDetected |= isDown;
+
+        var (statusKey, colour) = isDown
+            ? (HideWhileAiming.IsChecked == true ? "AimTestPressedHiding" : "AimTestPressed", "#4ADE80")
+            : _aimTestDetected
+                ? ("AimTestDetected", "#22C55E")
+                : ("AimTestWaiting", "#6B7280");
+
+        AimTestStatus.Text = L(statusKey);
+        AimTestDot.Background = new SolidColorBrush(Color.Parse(colour));
+    }
+
+    private void UpdateAimInputAccessCard()
+    {
+        if (_aimInput is null || !_aimInput.ShowsAccessCard)
+        {
+            return;
+        }
+
+        var access = _aimInput.Access;
+        var isMac = OperatingSystem.IsMacOS();
+
+        var (statusKey, descriptionKey, colour) = access switch
+        {
+            AimInputAccess.FullDirect => ("AimAccessFullDirect", "AimAccessFullDirectDescription", "#22C55E"),
+            AimInputAccess.XWaylandOnly => ("AimAccessXWayland", "AimAccessXWaylandDescription", "#EAB308"),
+            AimInputAccess.PendingRelogin => ("AimAccessRelogin", "AimAccessReloginDescription", "#EAB308"),
+            AimInputAccess.NeedsPermission => ("AimAccessMacPermission", "AimAccessMacPermissionDescription", "#EAB308"),
+            AimInputAccess.Unavailable => ("AimAccessUnavailable", "AimAccessUnavailableDescription", "#EF4444"),
+            _ => isMac
+                ? ("AimAccessMacGranted", "AimAccessMacGrantedDescription", "#22C55E")
+                : ("AimAccessFullDirect", "AimAccessFullDirectDescription", "#22C55E"),
+        };
+
+        AimInputAccessTitle.Text = L("AimAccessTitle");
+        AimInputStatusText.Text = L(statusKey);
+        AimInputAccessDescription.Text = L(descriptionKey);
+        AimInputStatusDot.Background = new SolidColorBrush(Color.Parse(colour));
+
+        // The input group steps only make sense while direct access is what is missing.
+        var canSetUpDirectAccess = access == AimInputAccess.XWaylandOnly;
+        AimInputSetupPanel.IsVisible = canSetUpDirectAccess && _aimSetupExpanded;
+        AimInputSetupStep1.Text = L("AimSetupStep1");
+        AimInputSetupStep2.Text = L("AimSetupStep2");
+        AimInputSetupNote.Text = L("AimSetupNote");
+        if (!_aimCopyFeedbackActive)
+        {
+            AimInputCopyButton.Content = L("Copy");
+        }
+
+        AimInputPrimaryButton.IsVisible = canSetUpDirectAccess || access == AimInputAccess.NeedsPermission;
+        AimInputPrimaryButton.Content = access == AimInputAccess.NeedsPermission
+            ? L("AimOpenSystemSettings")
+            : _aimSetupExpanded ? L("AimHideSteps") : L("AimEnableAllGames");
+
+        AimInputRecheckButton.IsVisible = access is AimInputAccess.NeedsPermission or AimInputAccess.PendingRelogin
+            || (canSetUpDirectAccess && _aimSetupExpanded);
+        AimInputRecheckButton.Content = L("AimCheckAgain");
+    }
+
+    private void OnAimInputPrimary(object? sender, RoutedEventArgs e)
+    {
+        if (_aimInput is null)
+        {
+            return;
+        }
+
+        if (_aimInput.Access == AimInputAccess.NeedsPermission)
+        {
+            _aimInput.RequestAccess();
+            return;
+        }
+
+        _aimSetupExpanded = !_aimSetupExpanded;
+        UpdateAimInputAccessCard();
+    }
+
+    private void OnAimInputRecheck(object? sender, RoutedEventArgs e)
+    {
+        _aimInput?.RefreshAccess();
+    }
+
+    private async void OnCopyAimInputCommand(object? sender, RoutedEventArgs e)
+    {
+        var clipboard = Clipboard;
+        if (clipboard is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await clipboard.SetTextAsync(AimInputSetupCommand.Text ?? string.Empty);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Trace.WriteLine($"Copy to clipboard failed: {ex.Message}");
+            return;
+        }
+
+        _aimCopyFeedbackActive = true;
+        AimInputCopyButton.Content = L("Copied");
+        await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(2));
+        _aimCopyFeedbackActive = false;
+        AimInputCopyButton.Content = L("Copy");
     }
 
     private void OnScreenCaptureStateChanged(object? sender, EventArgs e)
@@ -173,6 +342,9 @@ public partial class ConfigWindow : Window
         MotionCancellationIntensity.Value = settings.MotionCancellationIntensity;
         MotionCaptureFps.Value = settings.MotionCaptureFps;
         MotionDeadZonePixels.Value = settings.MotionDeadZonePixels;
+        HideWhileAiming.IsChecked = settings.HideWhileAiming;
+        AimButton.SelectedIndex = (int)AimButtonExtensions.Parse(settings.AimButton);
+        AimMode.SelectedIndex = string.Equals(settings.AimMode, "Toggle", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
         DebugShowMotionCapturePreview.IsChecked = settings.DebugShowMotionCapturePreview;
         DebugAllowConfigWindowCapture.IsChecked = settings.DebugAllowConfigWindowCapture;
         DebugAllowOverlayCapture.IsChecked = settings.DebugAllowOverlayCapture;
@@ -287,6 +459,9 @@ public partial class ConfigWindow : Window
             settings.MotionCancellationIntensity = MotionCancellationIntensity.Value;
             settings.MotionCaptureFps = (int)Math.Round(MotionCaptureFps.Value);
             settings.MotionDeadZonePixels = MotionDeadZonePixels.Value;
+            settings.HideWhileAiming = HideWhileAiming.IsChecked ?? false;
+            settings.AimButton = SelectedAimButton.ToString();
+            settings.AimMode = AimMode.SelectedIndex == 1 ? "Toggle" : "Hold";
             settings.DebugShowMotionCapturePreview = DebugShowMotionCapturePreview.IsChecked ?? false;
             settings.DebugAllowConfigWindowCapture = DebugAllowConfigWindowCapture.IsChecked ?? false;
             settings.DebugAllowOverlayCapture = DebugAllowOverlayCapture.IsChecked ?? false;
@@ -755,7 +930,11 @@ public partial class ConfigWindow : Window
         _searchSections.Add(new SearchSection(AppearanceTab, DotGridCard, ["grid", "dot grid", "grilla", "puntos", "spacing", "espaciado", "rows", "filas", "columns", "columnas", "radius", "radio", "color"]));
         _searchSections.Add(new SearchSection(AppearanceTab, CrosshairCard, ["crosshair", "mira", "gap", "separacion", "thickness", "grosor", "length", "largo", "color", "opacity"]));
         _searchSections.Add(new SearchSection(MotionTab, MotionDetectionCard, ["motion", "movement", "movimiento", "detection", "deteccion", "capture", "captura", "fps", "smoothing", "suavizado", "dead zone", "zona muerta"]));
-        _searchSections.Add(new SearchSection(MotionTab, ScreenCaptureAccessCard, ["capture", "captura", "permission", "permiso", "wayland", "portal", "screen", "pantalla", "access", "acceso", "reconnect", "reconectar"]));
+        _searchSections.Add(new SearchSection(MotionTab, ScreenCaptureAccessCard, ["capture", "captura", "permission", "permiso", "wayland", "portal", "screen", "pantalla", "access", "acceso", "reconnect", "reconectar"],
+            () => _screenCaptureAccess is not null));
+        _searchSections.Add(new SearchSection(AimingTab, HideWhileAimingCard, ["aim", "ads", "apuntar", "apuntando", "sights", "mira", "right click", "clic derecho", "mouse", "raton", "hide", "ocultar", "toggle", "alternar", "button", "boton"]));
+        _searchSections.Add(new SearchSection(AimingTab, AimInputAccessCard, ["aim", "apuntar", "mouse", "raton", "wayland", "input", "permission", "permiso", "access", "acceso", "monitoring", "monitoreo"],
+            () => _aimInput?.ShowsAccessCard == true));
         _searchSections.Add(new SearchSection(DebugTab, DebugToolsCard, ["debug", "preview", "herramientas", "depuracion", "captured", "imagen", "overlay", "overlays", "config", "capture", "captura"]));
     }
 
@@ -772,7 +951,7 @@ public partial class ConfigWindow : Window
         {
             foreach (var section in _searchSections)
             {
-                section.Card.IsVisible = true;
+                section.Card.IsVisible = section.IsAvailable();
                 section.Tab.IsVisible = !ReferenceEquals(section.Tab, DebugTab) || debugUnlocked;
             }
 
@@ -786,7 +965,7 @@ public partial class ConfigWindow : Window
 
         foreach (var section in _searchSections)
         {
-            var matches = MatchesSearch(section.Keywords, query);
+            var matches = section.IsAvailable() && MatchesSearch(section.Keywords, query);
             section.Card.IsVisible = matches;
             if (!matches)
             {
@@ -898,6 +1077,7 @@ public partial class ConfigWindow : Window
         GeneralTabHeader.Text = L("GeneralTab");
         AppearanceTabHeader.Text = L("AppearanceTab");
         MotionTabHeader.Text = L("MotionTab");
+        AimingTabHeader.Text = L("AimingTab");
         DebugTabHeader.Text = L("DebugTab");
         GeneralTitle.Text = L("General");
         LanguageLabel.Text = L("Language");
@@ -931,6 +1111,19 @@ public partial class ConfigWindow : Window
         EnableMotionDetection.Content = L("EnableMotionDetection");
         MotionRegionPreview.Content = L("MotionRegionPreview");
         UpdateScreenCaptureAccessCard();
+
+        HideWhileAimingTitle.Text = L("HideWhileAiming");
+        HideWhileAimingDescription.Text = L("HideWhileAimingDescription");
+        HideWhileAiming.Content = L("EnableHideWhileAiming");
+        AimButtonLabel.Text = L("AimButton");
+        AimButtonRightItem.Content = L("AimButton_Right");
+        AimButtonMiddleItem.Content = L("AimButton_Middle");
+        AimButtonBackItem.Content = L("AimButton_Back");
+        AimButtonForwardItem.Content = L("AimButton_Forward");
+        AimModeLabel.Text = L("AimMode");
+        AimModeHoldItem.Content = L("AimMode_Hold");
+        AimModeToggleItem.Content = L("AimMode_Toggle");
+        UpdateAimCards();
 
         DebugToolsTitle.Text = L("DebugTools");
         DebugShowMotionCapturePreview.Content = L("DebugShowMotionCapturePreview");
@@ -1018,6 +1211,55 @@ public partial class ConfigWindow : Window
             (true, "ScreenCaptureFailed") => "La captura falló",
             (true, "ScreenCaptureGrant") => "Dar acceso",
             (true, "ScreenCaptureReconnect") => "Reconectar",
+            (true, "AimingTab") => "Apuntar",
+            (true, "HideWhileAiming") => "Ocultar al apuntar",
+            (true, "HideWhileAimingDescription") => "Oculta el overlay mientras apuntás con la mira del juego, para que no la tape.",
+            (true, "EnableHideWhileAiming") => "Ocultar el overlay al apuntar",
+            (true, "AimButton") => "Botón",
+            (true, "AimButton_Right") => "Clic derecho",
+            (true, "AimButton_Middle") => "Clic de la rueda",
+            (true, "AimButton_Back") => "Botón lateral atrás",
+            (true, "AimButton_Forward") => "Botón lateral adelante",
+            (true, "AimButtonInline_Right") => "clic derecho",
+            (true, "AimButtonInline_Middle") => "clic de la rueda",
+            (true, "AimButtonInline_Back") => "el botón lateral atrás",
+            (true, "AimButtonInline_Forward") => "el botón lateral adelante",
+            (true, "AimMode") => "Modo",
+            (true, "AimMode_Hold") => "Mientras lo mantengo apretado",
+            (true, "AimMode_Toggle") => "Alternar con cada clic",
+            (true, "AimTestTitle") => "Probalo: hacé {0} en cualquier lado",
+            (true, "AimTestWaiting") => "Todavía no se detectó.",
+            (true, "AimTestPressed") => "Detectado: botón apretado.",
+            (true, "AimTestPressedHiding") => "Detectado: el overlay se oculta mientras lo mantengas.",
+            (true, "AimTestDetected") => "Funciona ✓",
+            (true, "AimTestUnavailable") => "No disponible.",
+            (true, "AimAccessTitle") => "Acceso al mouse",
+            (true, "AimAccessXWayland") => "Funciona con juegos que corren por XWayland",
+            (true, "AimAccessXWaylandDescription") =>
+                "La mayoría de los juegos de Steam/Proton corren por XWayland y funcionan sin hacer nada. Con juegos nativos de Wayland no se detecta el botón: para esos, la app necesita leer el mouse directamente, y eso requiere un permiso extra.",
+            (true, "AimAccessRelogin") => "Falta cerrar sesión",
+            (true, "AimAccessReloginDescription") =>
+                "Ya estás en el grupo input, pero el cambio se aplica a sesiones nuevas. Cerrá sesión y volvé a entrar.",
+            (true, "AimAccessFullDirect") => "Funciona con todos los juegos",
+            (true, "AimAccessFullDirectDescription") =>
+                "La app lee el mouse directamente del sistema. El juego sigue recibiendo todos los clics.",
+            (true, "AimAccessMacPermission") => "macOS puede pedir el permiso de Monitoreo de entrada",
+            (true, "AimAccessMacPermissionDescription") =>
+                "Si la prueba de arriba ya detecta el botón, no hace falta nada más. Si no, habilitá Crosshair Overlay en Ajustes del Sistema → Privacidad y seguridad → Monitoreo de entrada.",
+            (true, "AimAccessMacGranted") => "Permiso concedido",
+            (true, "AimAccessMacGrantedDescription") => "macOS le permite a la app leer el mouse mientras jugás.",
+            (true, "AimAccessUnavailable") => "No se puede leer el mouse",
+            (true, "AimAccessUnavailableDescription") => "Este sistema no le deja a la app ver los botones del mouse.",
+            (true, "AimEnableAllGames") => "Habilitar para todos los juegos",
+            (true, "AimHideSteps") => "Ocultar pasos",
+            (true, "AimOpenSystemSettings") => "Abrir Ajustes del Sistema",
+            (true, "AimCheckAgain") => "Volver a comprobar",
+            (true, "AimSetupStep1") => "1. Ejecutá este comando en una terminal:",
+            (true, "AimSetupStep2") => "2. Cerrá sesión y volvé a entrar.",
+            (true, "AimSetupNote") =>
+                "Esto suma tu usuario al grupo input, que da acceso de lectura al teclado y al mouse a las aplicaciones que corrés. La app solo mira los botones del mouse y nunca bloquea los clics.",
+            (true, "Copy") => "Copiar",
+            (true, "Copied") => "Copiado ✓",
             (true, "DebugTools") => "Herramientas de depuración",
             (true, "DebugShowMotionCapturePreview") => "Mostrar preview de la imagen capturada",
             (true, "DebugAllowConfigWindowCapture") => "Permitir capturar la ventana de configuración",
@@ -1093,6 +1335,55 @@ public partial class ConfigWindow : Window
             (false, "ScreenCaptureFailed") => "Capture failed",
             (false, "ScreenCaptureGrant") => "Grant access",
             (false, "ScreenCaptureReconnect") => "Reconnect",
+            (false, "AimingTab") => "Aiming",
+            (false, "HideWhileAiming") => "Hide while aiming",
+            (false, "HideWhileAimingDescription") => "Hides the overlay while you aim down the game's sights, so it doesn't cover them.",
+            (false, "EnableHideWhileAiming") => "Hide the overlay while aiming",
+            (false, "AimButton") => "Button",
+            (false, "AimButton_Right") => "Right click",
+            (false, "AimButton_Middle") => "Middle click",
+            (false, "AimButton_Back") => "Back side button",
+            (false, "AimButton_Forward") => "Forward side button",
+            (false, "AimButtonInline_Right") => "right click",
+            (false, "AimButtonInline_Middle") => "middle click",
+            (false, "AimButtonInline_Back") => "the back side button",
+            (false, "AimButtonInline_Forward") => "the forward side button",
+            (false, "AimMode") => "Mode",
+            (false, "AimMode_Hold") => "While held",
+            (false, "AimMode_Toggle") => "Toggle on each press",
+            (false, "AimTestTitle") => "Try it: press {0} anywhere",
+            (false, "AimTestWaiting") => "Not detected yet.",
+            (false, "AimTestPressed") => "Detected: button is down.",
+            (false, "AimTestPressedHiding") => "Detected: the overlay hides while you hold it.",
+            (false, "AimTestDetected") => "Works ✓",
+            (false, "AimTestUnavailable") => "Not available.",
+            (false, "AimAccessTitle") => "Mouse access",
+            (false, "AimAccessXWayland") => "Works with games running through XWayland",
+            (false, "AimAccessXWaylandDescription") =>
+                "Most Steam/Proton games run through XWayland and work with nothing to set up. Native Wayland games don't report the button: for those the app has to read the mouse directly, which takes an extra permission.",
+            (false, "AimAccessRelogin") => "Log out to finish",
+            (false, "AimAccessReloginDescription") =>
+                "You're already in the input group, but the change only applies to new sessions. Log out and back in.",
+            (false, "AimAccessFullDirect") => "Works with every game",
+            (false, "AimAccessFullDirectDescription") =>
+                "The app reads the mouse directly from the system. Your game still receives every click.",
+            (false, "AimAccessMacPermission") => "macOS may ask for the Input Monitoring permission",
+            (false, "AimAccessMacPermissionDescription") =>
+                "If the test above already detects the button, nothing else is needed. Otherwise, allow Crosshair Overlay in System Settings → Privacy & Security → Input Monitoring.",
+            (false, "AimAccessMacGranted") => "Permission granted",
+            (false, "AimAccessMacGrantedDescription") => "macOS lets the app read the mouse while you play.",
+            (false, "AimAccessUnavailable") => "The mouse can't be read",
+            (false, "AimAccessUnavailableDescription") => "This system doesn't let the app see the mouse buttons.",
+            (false, "AimEnableAllGames") => "Enable for every game",
+            (false, "AimHideSteps") => "Hide steps",
+            (false, "AimOpenSystemSettings") => "Open System Settings",
+            (false, "AimCheckAgain") => "Check again",
+            (false, "AimSetupStep1") => "1. Run this command in a terminal:",
+            (false, "AimSetupStep2") => "2. Log out and back in.",
+            (false, "AimSetupNote") =>
+                "This adds your user to the input group, which gives the apps you run read access to the keyboard and mouse. This app only looks at the mouse buttons and never blocks clicks.",
+            (false, "Copy") => "Copy",
+            (false, "Copied") => "Copied ✓",
             (false, "DebugTools") => "Debug Tools",
             (false, "DebugShowMotionCapturePreview") => "Show captured motion image preview",
             (false, "DebugAllowConfigWindowCapture") => "Allow capturing the config window",
@@ -1203,5 +1494,11 @@ public partial class ConfigWindow : Window
         });
     }
 
-    private sealed record SearchSection(TabItem Tab, Control Card, string[] Keywords);
+    /// <param name="Availability">
+    /// For cards that only apply to some systems: the search must never show them where they don't.
+    /// </param>
+    private sealed record SearchSection(TabItem Tab, Control Card, string[] Keywords, Func<bool>? Availability = null)
+    {
+        public bool IsAvailable() => Availability?.Invoke() ?? true;
+    }
 }

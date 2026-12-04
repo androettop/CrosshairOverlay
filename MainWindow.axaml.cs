@@ -67,6 +67,12 @@ public partial class MainWindow : Window
         WindowState = OperatingSystem.IsWindows() ? WindowState.FullScreen : WindowState.Normal;
     }
 
+    /// <summary>Hides the overlay while the user aims down sights, so it does not cover the game's sights.</summary>
+    public void SetAimHidden(bool hidden)
+    {
+        Crosshair.IsVisible = !hidden;
+    }
+
     private void ApplySettings(OverlaySettings settings)
     {
         Crosshair.ApplySettings(settings);

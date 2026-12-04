@@ -113,6 +113,8 @@ public sealed class SettingsService
         settings.CenterDotShape = NormalizeEnum(settings.CenterDotShape, "Circle", "Square");
         settings.DotGridPointShape = NormalizeEnum(settings.DotGridPointShape, "Circle", "Square");
         settings.DotGridAreaShape = NormalizeEnum(settings.DotGridAreaShape, "Square", "Circle");
+        settings.AimButton = NormalizeEnum(settings.AimButton, "Right", "Middle", "Back", "Forward");
+        settings.AimMode = NormalizeEnum(settings.AimMode, "Hold", "Toggle");
 
         if (string.IsNullOrWhiteSpace(settings.CenterDotColor))
         {

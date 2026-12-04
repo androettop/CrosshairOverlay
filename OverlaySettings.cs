@@ -122,6 +122,15 @@ public sealed class OverlaySettings
 
     public double MotionDeadZonePixels { get; set; } = 0.5;
 
+    /// <summary>Hide the overlay while the aim button is used, so it does not cover the game's own sights.</summary>
+    public bool HideWhileAiming { get; set; } = false;
+
+    /// <summary>Right, Middle, Back or Forward.</summary>
+    public string AimButton { get; set; } = "Right";
+
+    /// <summary>Hold: hidden while the button is down. Toggle: each press hides or shows it.</summary>
+    public string AimMode { get; set; } = "Hold";
+
     public bool DebugShowMotionCapturePreview { get; set; } = false;
     public bool DebugAllowConfigWindowCapture { get; set; } = false;
     public bool DebugAllowOverlayCapture { get; set; } = false;
