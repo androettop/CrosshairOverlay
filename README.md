@@ -10,6 +10,7 @@ An always-on-top transparent crosshair for Windows, macOS and Linux that helps *
 
 - Center dot, classic crosshair, and dot grid — fully customizable
 - Click-through overlay (never blocks mouse input)
+- Hides while you aim down sights (right click, middle click or a side button; hold or toggle)
 - Windows, macOS and Linux (X11 and Wayland via XWayland)
 - Multi-monitor support
 - Live settings panel via system tray icon
@@ -55,6 +56,24 @@ Two limitations are inherent to Wayland rather than to this app:
   matching the overlay.
 - Compositor effects apply to the overlay like any other window. On Hyprland, for example, blur is
   only disabled with a rule of your own: `windowrule = noblur, class:^(CrosshairOverlay)$`.
+
+## Hide while aiming
+
+**Settings → Aiming** hides the overlay while you hold the aim button (or toggles it on each press),
+so it doesn't cover the game's own sights. Pick the button and the mode, then use the built-in test
+to check the press is detected.
+
+- **Windows and X11:** works with every game, nothing to set up.
+- **macOS:** may need the *Input Monitoring* permission. The settings window shows its state and
+  opens the right pane of System Settings.
+- **Wayland:** the app runs on XWayland, which only sees the mouse while an XWayland window has
+  focus. That covers games running through XWayland, including most Proton/Wine games. For native
+  Wayland games the app reads the mouse buttons straight from the kernel, which needs your user in
+  the `input` group (`sudo usermod -aG input $USER`, then log out and back in). That group grants
+  read access to keyboards and mice; the app only polls the mouse buttons, read-only, and never
+  grabs the device.
+
+The mouse is only read while the feature is on or the settings window is open.
 
 ## Usage
 

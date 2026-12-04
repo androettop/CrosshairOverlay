@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
+using Avalonia.Threading;
 using CrosshairOverlay.Platform;
 using CrosshairOverlay.Platform.Linux;
 using System;
@@ -22,6 +23,10 @@ public partial class App : Application
     private readonly WaylandScreenCaptureService? _captureService;
     private readonly IWindowsOverlayPlatformService _platformService;
     private readonly List<MainWindow> _overlayWindows = [];
+    private readonly AimInputMonitor _aimInput = AimInputMonitor.Create();
+    private string _aimConfigKey = string.Empty;
+    private bool _aimButtonWasDown;
+    private bool _aimHidden;
     private ConfigWindow? _configWindow;
     private string _lastMonitorSelectionKey = string.Empty;
     private bool _motionCaptureRequested;
@@ -62,11 +67,18 @@ public partial class App : Application
             _settingsStore = new OverlaySettingsStore(settingsService);
             _settingsStore.SettingsChanged += OnSettingsChanged;
 
-            _desktop.ShutdownRequested += (_, _) => _captureService?.Dispose();
+            _desktop.ShutdownRequested += (_, _) =>
+            {
+                _captureService?.Dispose();
+                _aimInput.Dispose();
+            };
+
+            _aimInput.ButtonsChanged += (_, _) => Dispatcher.UIThread.Post(ApplyAimButtons);
 
             CreateTrayIcon();
             RebuildOverlayWindows(_settingsStore.Current);
             SyncScreenCapture(_settingsStore.Current);
+            SyncAimInput(_settingsStore.Current);
         }
 
         base.OnFrameworkInitializationCompleted();
@@ -139,9 +151,16 @@ public partial class App : Application
             return;
         }
 
-        _configWindow = new ConfigWindow(_settingsStore, _displayService.GetMonitorBounds(), _captureService);
+        _configWindow = new ConfigWindow(_settingsStore, _displayService.GetMonitorBounds(), _captureService, _aimInput);
         _configWindow.Opened += OnConfigWindowOpened;
-        _configWindow.Closed += (_, _) => _configWindow = null;
+        _configWindow.Closed += (_, _) =>
+        {
+            _configWindow = null;
+            SyncAimInput(_settingsStore.Current);
+        };
+
+        // The settings window reads the mouse too, to let the user test the aim button.
+        SyncAimInput(_settingsStore.Current);
         FocusConfigWindow(_configWindow);
     }
 
@@ -168,6 +187,7 @@ public partial class App : Application
     {
         UpdateTrayLocalization(settings.Language);
         SyncScreenCapture(settings);
+        SyncAimInput(settings);
 
         if (_configWindow is not null)
         {
@@ -211,6 +231,72 @@ public partial class App : Application
         }
     }
 
+    /// <summary>
+    /// Only reads the mouse while something needs it: the feature itself, or the settings window,
+    /// which shows whether the button is detected. Changing the feature's settings starts over from
+    /// a visible overlay, so a toggle never stays stuck on hidden.
+    /// </summary>
+    private void SyncAimInput(OverlaySettings settings)
+    {
+        _aimInput.SetActive(settings.HideWhileAiming || _configWindow is not null);
+
+        var key = $"{settings.HideWhileAiming}|{settings.AimButton}|{settings.AimMode}";
+        if (!string.Equals(key, _aimConfigKey, StringComparison.Ordinal))
+        {
+            _aimConfigKey = key;
+            _aimButtonWasDown = IsAimButtonDown(settings);
+            SetAimHidden(settings.HideWhileAiming
+                && string.Equals(settings.AimMode, "Hold", StringComparison.Ordinal)
+                && _aimButtonWasDown);
+        }
+    }
+
+    private void ApplyAimButtons()
+    {
+        if (_settingsStore is null)
+        {
+            return;
+        }
+
+        var settings = _settingsStore.Current;
+        var isDown = IsAimButtonDown(settings);
+        var wasDown = _aimButtonWasDown;
+        _aimButtonWasDown = isDown;
+
+        if (!settings.HideWhileAiming)
+        {
+            SetAimHidden(false);
+        }
+        else if (string.Equals(settings.AimMode, "Toggle", StringComparison.Ordinal))
+        {
+            if (isDown && !wasDown)
+            {
+                SetAimHidden(!_aimHidden);
+            }
+        }
+        else
+        {
+            SetAimHidden(isDown);
+        }
+    }
+
+    private bool IsAimButtonDown(OverlaySettings settings) =>
+        (_aimInput.Buttons & AimButtonExtensions.Parse(settings.AimButton).ToMask()) != 0;
+
+    private void SetAimHidden(bool hidden)
+    {
+        if (_aimHidden == hidden)
+        {
+            return;
+        }
+
+        _aimHidden = hidden;
+        foreach (var window in _overlayWindows)
+        {
+            window.SetAimHidden(hidden);
+        }
+    }
+
     private void RebuildOverlayWindows(OverlaySettings settings)
     {
         if (_desktop is null || _settingsStore is null)
@@ -234,6 +320,7 @@ public partial class App : Application
         foreach (var index in selectedIndices)
         {
             var window = new MainWindow(_settingsStore, _platformService, monitorBounds[index]);
+            window.SetAimHidden(_aimHidden);
             _overlayWindows.Add(window);
             window.Show();
         }
